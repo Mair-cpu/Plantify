@@ -1,0 +1,195 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Plantify
+// ===============================================================
+//
+// Collection: users/{uid}
+// Document ID: Firebase Auth UID
+// Fields:
+//   - email: string (required, <= 254 chars)
+//   - displayName: string (required, <= 100 chars)
+//   - createdAt: timestamp | string (required, <= 64 chars if string, immutable once set)
+// Note: Admin privilege is derived strictly from Firebase Auth custom claim
+//       (request.auth.token.admin == true), never from Firestore documents.
+//
+// Subcollection: users/{uid}/cart/{productId}
+// Document ID: Product ID
+// Fields:
+//   - quantity: int (required, 1..99)
+//   - updatedAt: timestamp | string (required, <= 64 chars if string)
+//
+// Collection: products/{productId}
+// Document ID: Auto-generated or catalog ID
+// Fields:
+//   - name: string (required, 1..150 chars)
+//   - botanicalName: string (required, <= 150 chars)
+//   - category: string (required, enum: indoor | outdoor | succulents | seeds | tools)
+//   - price: number (required, >= 0)
+//   - stock: int (required, >= 0)
+//   - careLevel: string (required, enum: easy | moderate | expert)
+//   - sunlight: string (required, enum: low | medium | bright)
+//   - water: string (required, enum: low | moderate | frequent)
+//   - imageUrl: string (required, <= 2048 chars)
+//   - description: string (required, <= 5000 chars)
+//   - remedyFor: list (required, <= 50 items)
+//   - createdAt: timestamp | string (required, <= 64 chars if string, immutable once set)
+//
+// Collection: orders/{orderId}
+// Document ID: Server-generated order ID (created strictly via Admin SDK)
+// Fields:
+//   - userId: string (immutable)
+//   - items: list (immutable)
+//   - totalAmount: number (immutable)
+//   - paymentMethod: string (immutable, 'cod')
+//   - status: string (updatable by admin only: pending | confirmed | shipped | delivered)
+//   - shippingAddress: map (immutable)
+//   - createdAt: timestamp | string (immutable)
+//
+// Collection: scans/{scanId}
+// Document ID: Server-generated scan ID (created strictly via Admin SDK)
+// Fields:
+//   - userId: string (owner read-only)
+//   - imagePath, plantType, diseaseId, diseaseName, confidence, severity,
+//     symptoms, treatments, prevention, createdAt
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function isValidTimestampOrDateString(val) {
+      return val is timestamp || (val is string && val.size() >= 1 && val.size() <= 64);
+    }
+
+    function isImmutableIfPresent(field) {
+      return !(field in resource.data) || request.resource.data[field] == resource.data[field];
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      let allowed = ['email', 'displayName', 'createdAt'];
+      return hasOnlyAllowedFields(allowed) &&
+             hasRequiredFields(allowed) &&
+             data.email is string && data.email.size() <= 254 &&
+             data.displayName is string && data.displayName.size() <= 100 &&
+             isValidTimestampOrDateString(data.createdAt);
+    }
+
+    function isValidCartItem(data) {
+      let allowed = ['quantity', 'updatedAt'];
+      return hasOnlyAllowedFields(allowed) &&
+             hasRequiredFields(allowed) &&
+             data.quantity is int &&
+             data.quantity >= 1 &&
+             data.quantity <= 99 &&
+             isValidTimestampOrDateString(data.updatedAt);
+    }
+
+    function isValidProduct(data) {
+      let allowed = [
+        'name', 'botanicalName', 'category', 'price', 'stock',
+        'careLevel', 'sunlight', 'water', 'imageUrl', 'description',
+        'remedyFor', 'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+             hasRequiredFields(allowed) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+             data.botanicalName is string && data.botanicalName.size() <= 150 &&
+             data.category in ['indoor', 'outdoor', 'succulents', 'seeds', 'tools'] &&
+             data.price is number && data.price >= 0 &&
+             data.stock is int && data.stock >= 0 &&
+             data.careLevel in ['easy', 'moderate', 'expert'] &&
+             data.sunlight in ['low', 'medium', 'bright'] &&
+             data.water in ['low', 'moderate', 'frequent'] &&
+             data.imageUrl is string && data.imageUrl.size() <= 2048 &&
+             data.description is string && data.description.size() <= 5000 &&
+             data.remedyFor is list && data.remedyFor.size() <= 50 &&
+             isValidTimestampOrDateString(data.createdAt);
+    }
+
+    function isValidOrderStatusUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+             request.resource.data.status in ['pending', 'confirmed', 'shipped', 'delivered'];
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profiles: owner read/write; admin read-only; no client deletion; no role fields.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid) && isValidUser(request.resource.data);
+      allow update: if isOwner(uid) &&
+                       isValidUser(request.resource.data) &&
+                       isImmutableIfPresent('createdAt');
+      allow delete: if false;
+
+      // User cart subcollection: strictly owner-only (admins cannot read or write carts).
+      match /cart/{productId} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidCartItem(request.resource.data);
+        allow update: if isOwner(uid) && isValidCartItem(request.resource.data);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    // Product catalog: public read; admin-only write with strict schema validation.
+    match /products/{productId} {
+      allow read: if true;
+      allow create: if isAdmin() && isValidProduct(request.resource.data);
+      allow update: if isAdmin() &&
+                       isValidProduct(request.resource.data) &&
+                       isImmutableIfPresent('createdAt');
+      allow delete: if isAdmin();
+    }
+
+    // Orders: owner or admin read; server-created only; admin may update status only.
+    match /orders/{orderId} {
+      allow read: if isAuthenticated() &&
+                     (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if false;
+      allow update: if isAdmin() && isValidOrderStatusUpdate();
+      allow delete: if false;
+    }
+
+    // Disease scans: owner read-only; written strictly by FastAPI via Admin SDK.
+    match /scans/{scanId} {
+      allow read: if isAuthenticated() && resource.data.userId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    // Default deny all other paths.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

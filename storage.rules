@@ -1,0 +1,38 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
+    function isValidProductImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp|avif)');
+    }
+
+    // Product images: public read, admin-only validated image upload/delete
+    match /products/{productId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidProductImage();
+      allow delete: if isAdmin();
+    }
+
+    // Leaf scan images: owner read only; written by FastAPI using Firebase Admin SDK
+    match /scans/{uid}/{scanId} {
+      allow read: if isSignedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    // Deny everything else by default
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
