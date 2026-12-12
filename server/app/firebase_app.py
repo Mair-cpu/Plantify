@@ -19,7 +19,16 @@ _db = None
 def init_firebase(settings: Settings) -> None:
     global _db
     if not firebase_admin._apps:
-        firebase_admin.initialize_app(credentials.Certificate(str(settings.service_account_path)))
+        if settings.service_account_info is not None:
+            cred = credentials.Certificate(settings.service_account_info)
+        elif settings.service_account_path is not None:
+            cred = credentials.Certificate(str(settings.service_account_path))
+        else:
+            raise RuntimeError(
+                "Firebase Admin credentials are missing. Configure FIREBASE_SERVICE_ACCOUNT_JSON "
+                "or FIREBASE_SERVICE_ACCOUNT_PATH."
+            )
+        firebase_admin.initialize_app(cred)
     _db = firestore.client()
 
 

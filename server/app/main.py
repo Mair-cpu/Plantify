@@ -1,7 +1,10 @@
-"""Plantify API (runs locally for v1): orders and Plant Doctor prediction.
+"""Plantify API: transactional Cash-on-Delivery orders and Plant Doctor ResNet18 inference.
 
-Run from the server directory:
+Local development (from server/):
     .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+
+Docker (Render / Hugging Face Spaces / Cloud Run):
+    uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 
 from . import orders, predict
-from .config import load_settings
+from .config import load_allowed_origins, load_settings
 from .errors import install_error_handlers
 from .firebase_app import init_firebase
 
@@ -30,22 +33,26 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Plantify API", lifespan=lifespan)
 install_error_handlers(app)
 
-
-def _origins() -> list[str]:
-    return load_settings().allowed_origins
-
-
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_origins(),
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_origins=load_allowed_origins(),
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|https://plantify-97f8d(--[a-zA-Z0-9-]+)?\.web\.app)$",
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(orders.router)
 app.include_router(predict.router)
+
+
+@app.get("/")
+def root() -> dict:
+    return {
+        "service": "Plantify API",
+        "status": "ok",
+        "endpoints": ["/health", "/predict", "/orders"],
+    }
 
 
 @app.get("/health")

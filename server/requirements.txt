@@ -1,8 +1,10 @@
-firebase-admin>=6.6.0
-python-dotenv>=1.0.1
+--extra-index-url https://download.pytorch.org/whl/cpu
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 python-multipart>=0.0.9
+firebase-admin>=6.6.0
 pillow>=10.0.0
+python-dotenv>=1.0.1
+pydantic-settings>=2.2.0
 torch>=2.2.0
 torchvision>=0.17.0
